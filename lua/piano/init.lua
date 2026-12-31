@@ -10,6 +10,7 @@ for row, start in pairs({ ["zsxdcvgbhnjm,l.;/"] = 0, ["q2w3er5t6y7ui9o0p[=]"] = 
 end
 
 local defaults = {
+  backend = "diagnostic",
   octave = 4,
   release_ms = 190,
   fn_octaves = false,
@@ -18,7 +19,7 @@ local defaults = {
   on_release = function(note) api.nvim_echo({ { "Note off " .. note } }, false, {}) end,
 }
 local opts = vim.tbl_extend("force", {}, defaults)
-local active, note, timer
+local active, note, timer, sound
 
 local function emit(callback, n)
   local ok, err = pcall(callback, n)
@@ -39,7 +40,7 @@ local function release()
   cancel()
   local old = note
   note = nil
-  if old then emit(opts.on_release, old) end
+  if old then emit(sound.on_release, old) end
 end
 
 local function play(offset)
@@ -49,7 +50,7 @@ local function play(offset)
   if n ~= note then
     release()
     note = n
-    emit(opts.on_press, n)
+    emit(sound.on_press, n)
   end
   -- A previous timeout may already be queued on Neovim's main loop.
   local pending
@@ -64,6 +65,8 @@ end
 function M.panic()
   cancel()
   note = nil
+  if sound and sound.panic then return emit(sound.panic) end
+  if opts.backend ~= "diagnostic" then return end
   for n = 0, 127 do emit(opts.on_release, n) end
 end
 
@@ -91,10 +94,17 @@ function M.disable()
     end)
   end
   release()
+  if sound.close then emit(sound.close) end
+  sound = nil
 end
 
 function M.enable()
   if active then return end
+  if opts.backend == "diagnostic" then
+    sound = { on_press = opts.on_press, on_release = opts.on_release }
+  else
+    sound = require("piano." .. opts.backend)(opts[opts.backend])
+  end
   local buf = api.nvim_get_current_buf()
   local group = api.nvim_create_augroup("PianoNvimSession", {})
   active = { buf = buf, group = group, maps = {} }
@@ -119,7 +129,8 @@ function M.enable()
     api.nvim_create_autocmd({ "BufLeave", "BufUnload" }, {
       buffer = buf, group = group, callback = M.disable,
     })
-    api.nvim_create_autocmd({ "VimLeavePre", "FocusLost" }, { group = group, callback = release })
+    api.nvim_create_autocmd("FocusLost", { group = group, callback = release })
+    api.nvim_create_autocmd("VimLeavePre", { group = group, callback = M.disable })
   end)
   if not ok then
     M.disable()
@@ -133,6 +144,8 @@ end
 
 function M.setup(config)
   local next_opts = vim.tbl_extend("force", defaults, config or {})
+  assert(vim.tbl_contains({ "diagnostic", "supercollider", "winmm" }, next_opts.backend),
+    "Unknown piano backend")
   assert(type(next_opts.release_ms) == "number" and next_opts.release_ms > 0
     and next_opts.release_ms % 1 == 0, "release_ms must be a positive integer")
   assert(type(next_opts.octave) == "number" and next_opts.octave % 1 == 0
